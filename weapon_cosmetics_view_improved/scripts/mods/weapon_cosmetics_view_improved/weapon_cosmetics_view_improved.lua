@@ -173,8 +173,7 @@ mod.on_all_mods_loaded = function()
 								default_position[2] - link_difference[2],
 								default_position[3]
 							)
-							-- mod:info("WEAPONCUSTOMIZATION.set_light_positions: " .. tostring(unit_data.unit))
-							if tostring(unit_data.unit) ~= "[Unit (deleted)]" then
+							if unit_data.unit and Unit.alive(unit_data.unit) then
 								unit_set_local_position(unit_data.unit, 1, light_position)
 							end
 						end
@@ -1015,27 +1014,14 @@ mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_enter", function(self)
 	}
 end)
 
--- Was having issues with the hook on this, so ended up running as a full override... Hopefully it wont break things in the future. If it does, I'm sorry. ;)
-InventoryWeaponCosmeticsView.on_exit = function(self)
+mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_exit", function(self)
 	mod.set_wishlist()
 
 	Selected_purchase_offer = {}
 	if CCVI then
 		CCVI.Selected_purchase_offer = {}
 	end
-
-	if self._on_enter_anim_id then
-		self:_stop_animation(self._on_enter_anim_id)
-
-		self._on_enter_anim_id = nil
-	end
-
-	self:_destroy_forward_gui()
-	self:_destroy_side_panel()
-	self:_equip_items_on_server()
-
-	InventoryWeaponCosmeticsView.super.on_exit(self)
-end
+end)
 
 -- Quick check to see if item is locked... not a full can it be equipped, as that is handled beforehand to set the locked status in the weapon_cosmetics_view code.
 mod.can_item_be_equipped = function(self, selected_item)
@@ -1196,11 +1182,6 @@ end
 
 CosmeticsInspectView._preview_item_func = function(self, item)
 	if item then
-		local item_display_name = item.display_name
-		local slots = item.slots or {}
-		local item_name = item.name
-		local gear_id = item.gear_id or item_name
-
 		if self._weapon_preview then
 			local disable_auto_spin = false
 
@@ -1928,63 +1909,10 @@ StoreView._on_page_index_selected = function(self, page_index, select_element)
 	end)
 end
 
-StoreView.on_exit = function(self)
-	self:_clear_telemetry_name()
-
-	if not self._options_voice_fx then
-		Wwise.set_state("options_voice_fx", "off")
-	end
-
-	if self._world_spawner then
-		self._world_spawner:release_listener()
-		self._world_spawner:destroy()
-
-		self._world_spawner = nil
-	end
-
-	if self._input_legend_element then
-		self._input_legend_element = nil
-
-		self:_remove_element("input_legend")
-	end
-
-	if self._store_promise then
-		self._store_promise:cancel()
-	end
-
-	if self._purchase_promise then
-		self._purchase_promise:cancel()
-	end
-
-	if self._wallet_promise then
-		self._wallet_promise:cancel()
-	end
-
-	if self._dlc_promise and self._dlc_promise:is_pending() then
-		self._dlc_promise:cancel()
-
-		self._dlc_promise = nil
-	end
-
-	self:_destroy_offscreen_gui()
-	self:_destroy_current_grid()
-	self:_unload_url_textures()
-
-	self._store_elements = nil
-
-	StoreView.super.on_exit(self)
-
-	if self._hub_interaction then
-		local level = Managers.state.mission and Managers.state.mission:mission_level()
-
-		if level then
-			Level.trigger_event(level, "lua_premium_store_closed")
-		end
-	end
-
+mod:hook_safe(CLASS.StoreView, "on_exit", function(self)
 	opened_store = false
 	Selected_purchase_offer = {}
-end
+end)
 
 StoreView._initialize_opening_page = function(self)
 	local store_category_index = 1
@@ -2623,6 +2551,16 @@ mod.get_weapon_cosmetic_items = function(self)
 
 	local item_definitions = MasterItems.get_cached()
 	local feature_flags_table = Application.get_feature_flags_table()
+	local owned_item_names = {}
+	local inventory_items = self._inventory_items or {}
+
+	for i = 1, #inventory_items do
+		local master_item = inventory_items[i] and inventory_items[i].__master_item
+
+		if master_item and master_item.name then
+			owned_item_names[master_item.name] = true
+		end
+	end
 
 	for item_name, item in pairs(item_definitions) do
 		repeat
@@ -2651,13 +2589,7 @@ mod.get_weapon_cosmetic_items = function(self)
 					end
 
 					-- Filter unlocked items
-					local locked = true
-					for i = 1, #self._inventory_items do
-						if item.name == self._inventory_items[i].__master_item.name then
-							locked = false
-							break
-						end
-					end
+					local locked = not owned_item_names[item.name]
 
 					if locked then
 						weapon_cosmetic_items[#weapon_cosmetic_items + 1] = item
@@ -2688,8 +2620,12 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 
 		-- Check and remove from wishlist
 		local function remove_from_wishlist()
-			for i, entry in pairs(wishlisted_items or {}) do
-				if entry.name == previewed_item_name then
+			local wishlist = wishlisted_items or {}
+
+			for i = #wishlist, 1, -1 do
+				local entry = wishlist[i]
+
+				if entry and entry.name == previewed_item_name then
 					already_on_wishlist = true
 					table.remove(wishlisted_items, i)
 					self:_play_sound(UISoundEvents.notification_default_exit)
