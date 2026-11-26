@@ -1,5 +1,6 @@
 local mod = get_mod("weapon_cosmetics_view_improved")
-local gradient_text = mod:io_dofile("weapon_cosmetics_view_improved/scripts/mods/weapon_cosmetics_view_improved/utils/gradient_text")
+local gradient_text =
+	mod:io_dofile("weapon_cosmetics_view_improved/scripts/mods/weapon_cosmetics_view_improved/utils/gradient_text")
 
 local colours = {
 	title = "200,140,20",
