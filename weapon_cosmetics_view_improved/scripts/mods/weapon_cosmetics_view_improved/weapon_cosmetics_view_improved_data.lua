@@ -19,6 +19,12 @@ return {
 						tooltip = "mod_name_pizazz_tooltip",
 					},
 					{
+						setting_id = "toggle_wishlist_notifications",
+						type = "checkbox",
+						default_value = true,
+						tooltip = "toggle_wishlist_notifications_tooltip",
+					},
+					{
 						setting_id = "show_unobtainable",
 						type = "checkbox",
 						default_value = false,

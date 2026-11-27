@@ -110,6 +110,18 @@ mod.localisation = {
 		["zh-cn"] = "使你可以像角色装饰品页面一样预览全部的皮肤和饰品。",
 		["zh-tw"] = "使你可以像角色裝飾品頁面一樣預覽全部的皮膚和飾品。",
 	},
+	toggle_wishlist_notifications = {
+		en = "Toggle Wishlist Notifications",
+		ru = "Уведомления о списке желаемого",
+		["zh-cn"] = "切换愿望单通知",
+		["zh-tw"] = "切換願望單通知",
+	},
+	toggle_wishlist_notifications_tooltip = {
+		en = "Toggles the notifications when on the character select screen for items on your wishlist.",
+		ru = "Включает или отключает уведомления на экране выбора персонажа о предметах из вашего списка желаемого.",
+		["zh-cn"] = "切换在角色选择屏幕上显示愿望单物品的通知。",
+		["zh-tw"] = "切換在角色選擇畫面上顯示願望單物品的通知。",
+	},
 	show_unobtainable = {
 		en = "Show Unobtainable Cosmetics",
 		ru = "Показывать недоступные косметические предметы",

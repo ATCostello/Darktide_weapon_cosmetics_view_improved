@@ -193,6 +193,10 @@ mod.on_all_mods_loaded = function()
 		end
 
 		mod.display_wishlist_notification = function(self)
+			if mod:get("toggle_wishlist_notifications") == false then
+				return
+			end
+
 			local _store_promise_ogryn = mod.wishlist_store_check(self, "ogryn")
 
 			if _store_promise_ogryn then
