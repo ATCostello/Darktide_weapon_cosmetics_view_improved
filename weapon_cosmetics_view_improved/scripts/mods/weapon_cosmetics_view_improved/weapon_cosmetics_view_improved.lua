@@ -17,32 +17,14 @@ local InventoryWeaponCosmeticsView =
 	require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_weapon_cosmetics_view")
 local InventoryView = require("scripts/ui/views/inventory_view/inventory_view")
 local ButtonPassTemplates = require("scripts/ui/pass_templates/button_pass_templates")
-local Definitions =
-	require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_weapon_cosmetics_view_definitions")
-local InputDevice = require("scripts/managers/input/input_device")
-local Items = require("scripts/utilities/items")
 local MasterItems = require("scripts/backend/master_items")
-local ScriptWorld = require("scripts/foundation/utilities/script_world")
-local UIRenderer = require("scripts/managers/ui/ui_renderer")
 local UISettings = require("scripts/settings/ui/ui_settings")
 local UISoundEvents = require("scripts/settings/ui/ui_sound_events")
 local UIWidget = require("scripts/managers/ui/ui_widget")
-local ViewElementInputLegend = require("scripts/ui/view_elements/view_element_input_legend/view_element_input_legend")
 local ViewElementInventoryWeaponPreview =
 	require("scripts/ui/view_elements/view_element_inventory_weapon_preview/view_element_inventory_weapon_preview")
-local ViewElementTabMenu = require("scripts/ui/view_elements/view_element_tab_menu/view_element_tab_menu")
-local AchievementUIHelper = require("scripts/managers/achievements/utility/achievement_ui_helper")
-local PromiseContainer = require("scripts/utilities/ui/promise_container")
 local Promise = require("scripts/foundation/utilities/promise")
-local ItemSlotSettings = require("scripts/settings/item/item_slot_settings")
-local UIFonts = require("scripts/managers/ui/ui_fonts")
-local Archetypes = require("scripts/settings/archetype/archetypes")
-local generate_blueprints_function = require("scripts/ui/view_content_blueprints/item_blueprints")
 local PENANCE_TRACK_ID = "dec942ce-b6ba-439c-95e2-022c5d71394d"
-local trinket_slot_order = {
-	"slot_trinket_1",
-	"slot_trinket_2",
-}
 local ProfileUtils = require("scripts/utilities/profile_utils")
 
 local CosmeticsInspectView = require("scripts/ui/views/cosmetics_inspect_view/cosmetics_inspect_view")
@@ -51,7 +33,7 @@ local base_item
 current_commodores_offers = {}
 
 mod.grab_current_commodores_items = function(self, archetype)
-	local player = Managers.player:local_player(1)
+	local player = Managers.player and Managers.player:local_player(1)
 	local archetype_name = player and player:archetype_name() or nil
 
 	-- Resolve archetype storefront
@@ -72,7 +54,12 @@ mod.grab_current_commodores_items = function(self, archetype)
 		storefront = "premium_store_skins_cryptic"
 	end
 
-	local store_service = Managers.data_service.store
+	local data_service = Managers.data_service
+	local store_service = data_service and data_service.store
+
+	if not store_service or not store_service.get_premium_store then
+		return Promise.resolved()
+	end
 
 	-- Always include featured storefront as well
 	local promises = {}
@@ -88,23 +75,42 @@ mod.grab_current_commodores_items = function(self, archetype)
 	end
 
 	if #promises == 0 then
-		return Promise:resolved()
+		return Promise.resolved()
 	end
 
 	return Promise.all(unpack(promises)):next(function(results)
 		-- Merge offers from all results, avoid duplicates by offerId
-		local seen = {}
+		local offers_by_id = {}
+
+		for i = 1, #current_commodores_offers do
+			local existing_offer = current_commodores_offers[i]
+			local existing_offer_id = existing_offer and existing_offer.offerId
+
+			if existing_offer_id then
+				offers_by_id[existing_offer_id] = i
+			end
+		end
+
 		for r = 1, #results do
 			local data = results[r]
+
 			if data and data.offers then
 				for i = 1, #data.offers do
 					local offer = data.offers[i]
 					local offer_id = offer and offer.offerId
-					if offer_id and not seen[offer_id] then
-						seen[offer_id] = true
+
+					if offer_id then
 						-- Attach layout_config reference if present on this result
 						offer["layout_config"] = data.layout_config
-						table.insert(current_commodores_offers, offer)
+
+						local existing_index = offers_by_id[offer_id]
+
+						if existing_index then
+							current_commodores_offers[existing_index] = offer
+						else
+							offers_by_id[offer_id] = #current_commodores_offers + 1
+							current_commodores_offers[#current_commodores_offers + 1] = offer
+						end
 					end
 				end
 			end
@@ -114,15 +120,13 @@ end
 
 mod.get_wishlist = function()
 	local CCVI = get_mod("character_cosmetics_view_improved")
-	if CCVI then
-		wishlisted_items = CCVI:get("wishlisted_items")
-	else
-		wishlisted_items = mod:get("wishlisted_items")
+	local wishlist = CCVI and CCVI:get("wishlisted_items")
+
+	if wishlist == nil then
+		wishlist = mod:get("wishlisted_items")
 	end
 
-	if wishlisted_items == nil then
-		wishlisted_items = {}
-	end
+	wishlisted_items = type(wishlist) == "table" and wishlist or {}
 end
 
 mod.set_wishlist = function()
@@ -133,6 +137,22 @@ mod.set_wishlist = function()
 	else
 		mod:set("wishlisted_items", wishlisted_items)
 	end
+end
+
+mod.is_item_on_wishlist = function(item_name)
+	if not item_name or type(wishlisted_items) ~= "table" or table.is_empty(wishlisted_items) then
+		return false
+	end
+
+	for i = 1, #wishlisted_items do
+		local entry = wishlisted_items[i]
+
+		if entry and entry.name == item_name then
+			return true
+		end
+	end
+
+	return false
 end
 
 mod.on_all_mods_loaded = function()
@@ -146,6 +166,7 @@ mod.on_all_mods_loaded = function()
 	local vector3 = Vector3
 	local vector3_box = Vector3Box
 	local vector3_unbox = vector3_box.unbox
+	local vector3_is_valid = vector3.is_valid
 	local Unit = Unit
 	local unit_set_local_position = Unit.set_local_position
 
@@ -153,26 +174,38 @@ mod.on_all_mods_loaded = function()
 		weapon_customization.set_light_positions = function(self)
 			-- Get cosmetic view
 			self:get_cosmetic_view()
-			if self.preview_lights and self.cosmetics_view then
+			local cosmetics_view = self.cosmetics_view
+
+			if self.preview_lights and cosmetics_view then
 				for _, unit_data in pairs(self.preview_lights) do
 					-- Get default position
-					if unit_data.position then
-						local default_position = vector3_unbox(unit_data.position)
+					local default_position = unit_data and unit_data.position and vector3_unbox(unit_data.position)
+
+					if default_position and vector3_is_valid(default_position) then
 						-- Get difference to link unit position
-						local weapon_spawner = self.cosmetics_view._weapon_preview._ui_weapon_spawner
-						if
-							weapon_spawner
+						local weapon_preview = cosmetics_view._weapon_preview
+						local weapon_spawner = weapon_preview and weapon_preview._ui_weapon_spawner
+						local link_position = weapon_spawner
 							and weapon_spawner._link_unit_position
+							and vector3_unbox(weapon_spawner._link_unit_position)
+						local base_position = weapon_spawner
 							and weapon_spawner._link_unit_base_position
+							and vector3_unbox(weapon_spawner._link_unit_base_position)
+
+						if
+							link_position
+							and base_position
+							and vector3_is_valid(link_position)
+							and vector3_is_valid(base_position)
 						then
-							local link_difference = vector3_unbox(weapon_spawner._link_unit_base_position)
-								- vector3_unbox(weapon_spawner._link_unit_position)
+							local link_difference = base_position - link_position
 							-- Position with offset
 							local light_position = vector3(
 								default_position[1],
 								default_position[2] - link_difference[2],
 								default_position[3]
 							)
+
 							if unit_data.unit and Unit.alive(unit_data.unit) then
 								unit_set_local_position(unit_data.unit, 1, light_position)
 							end
@@ -186,10 +219,11 @@ mod.on_all_mods_loaded = function()
 	-- same functionality included in ccvi
 	if not CCVI then
 		mod.wishlist_store_check = function(self, archetype)
-			if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-				local _store_promise = mod.grab_current_commodores_items(self, archetype)
-				return _store_promise
+			if type(wishlisted_items) == "table" and not table.is_empty(wishlisted_items) then
+				return mod.grab_current_commodores_items(self, archetype) or Promise.resolved()
 			end
+
+			return Promise.resolved()
 		end
 
 		mod.display_wishlist_notification = function(self)
@@ -214,39 +248,49 @@ mod.on_all_mods_loaded = function()
 
 								_store_promise:next(function(data)
 									local available_items = {}
-									for i, item in pairs(wishlisted_items) do
-										local item_name = item.name
-										local gearid = item.gearid
+									local available_count = 0
 
-										if not item_name and not gearid then
-											goto continue
-										end
+									if type(wishlisted_items) == "table" then
+										for i = 1, #wishlisted_items do
+											local item = wishlisted_items[i]
 
-										local purchase_offer = nil
-										purchase_offer = mod.get_item_in_current_commodores(self, gearid, item.name)
+											if item then
+												local item_name = item.name
+												local gearid = item.gearid
 
-										if purchase_offer ~= nil then
-											local item_text = Localize(item.display_name)
-											if item.parent_item then
-												item_text = item_text .. " (" .. item.parent_item .. ")"
+												if item_name or gearid then
+													local purchase_offer =
+														mod.get_item_in_current_commodores(self, gearid, item_name)
+
+													if purchase_offer ~= nil then
+														local item_text = Localize(item.display_name)
+
+														if item.parent_item then
+															item_text = item_text .. " (" .. item.parent_item .. ")"
+														end
+
+														available_count = available_count + 1
+														available_items[available_count] = item_text
+													end
+												end
 											end
-											available_items[#available_items + 1] = item_text
 										end
-
-										::continue::
 									end
 
-									if #available_items > 0 then
+									if available_count > 0 then
 										local text = "{#color(255, 170, 30)}"
 											.. Localize("loc_VLWC_wishlist_notification")
 											.. "\n"
-										for _, available_item in pairs(available_items) do
+										for i = 1, available_count do
 											text = text
 												.. "{#color(125, 108, 56)} {#color(169, 191, 153)}"
-												.. available_item
+												.. available_items[i]
 												.. "\n"
 										end
-										Managers.event:trigger("event_add_notification_message", "default", text)
+
+										if Managers.event then
+											Managers.event:trigger("event_add_notification_message", "default", text)
+										end
 									end
 								end)
 							end)
@@ -264,12 +308,12 @@ mod.on_all_mods_loaded = function()
 end
 
 mod.remove_item_from_wishlist = function(item_name)
-	if item_name then
-		if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-			for i, item1 in pairs(wishlisted_items) do
-				if item1.name == item_name then
-					table.remove(wishlisted_items, i)
-				end
+	if item_name and type(wishlisted_items) == "table" and not table.is_empty(wishlisted_items) then
+		for i = #wishlisted_items, 1, -1 do
+			local entry = wishlisted_items[i]
+
+			if entry and entry.name == item_name then
+				table.remove(wishlisted_items, i)
 			end
 		end
 	end
@@ -277,45 +321,26 @@ end
 
 mod.update_wishlist_icons = function(self)
 	local item_grid = self._item_grid
-	local widgets = item_grid:widgets()
+	local widgets = item_grid and item_grid:widgets()
+
+	if not widgets then
+		return
+	end
 
 	-- Checking for matching wishlist entries to determine if item is on wishlist and icon should be shown.
-	for _, widget in pairs(widgets) do
-		local item_on_wishlist = false
+	for i = 1, #widgets do
+		local widget = widgets[i]
+		local entry = widget and widget.content and widget.content.entry
 
-		local item = widget.content
-			and widget.content.entry
-			and widget.content.entry.real_item
-			and widget.content.entry.real_item.__master_item
+		if entry then
+			local item = entry.real_item and entry.real_item.__master_item
+			local item_on_wishlist = false
 
-		-- weapon skins
-		if item and item.item_type and item.item_type == "WEAPON_SKIN" then
-			local previewed_item_name = item.name
-			if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-				for i, item in pairs(wishlisted_items) do
-					if item.name == previewed_item_name then
-						item_on_wishlist = true
-					end
-				end
+			if item and (item.item_type == "WEAPON_SKIN" or item.item_type == "WEAPON_TRINKET") then
+				item_on_wishlist = mod.is_item_on_wishlist(item.name)
 			end
-		end
 
-		-- trinkets
-		if item and item.item_type and item.item_type == "WEAPON_TRINKET" then
-			local previewed_item_name = item.name
-			if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-				for i, item in pairs(wishlisted_items) do
-					if item.name == previewed_item_name then
-						item_on_wishlist = true
-					end
-				end
-			end
-		end
-
-		if item_on_wishlist and widget.content.entry then
-			widget.content.entry.item_on_wishlist = true
-		elseif widget.content.entry then
-			widget.content.entry.item_on_wishlist = false
+			entry.item_on_wishlist = item_on_wishlist
 		end
 	end
 end
@@ -327,129 +352,113 @@ mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "_preview_element", function(s
 		return
 	end
 
-	local parent_item = self._presentation_item
-	local selected_item = self._previewed_item
+	local previewed_item = self._previewed_item
+
+	if not previewed_item then
+		return
+	end
 
 	if self._selected_tab_index == 1 then
-		if string.find(self._previewed_item.name, "trinket") then
-			self._previewed_item = base_item
+		if previewed_item.name and string.find(previewed_item.name, "trinket") then
+			if base_item then
+				self._previewed_item = base_item
+				previewed_item = base_item
+			end
 		else
-			base_item = self._previewed_item
+			base_item = previewed_item
 		end
-		parent_item = self._previewed_item
 	end
 
 	-- Update equip, store and wishlist buttons for selected weapon/trinket...
 	if element and (self._selected_tab_index == 1 or self._selected_tab_index == 2) then
 		local widgets_by_name = self._widgets_by_name
 
-		local can_be_equipped = mod.can_item_be_equipped(self, selected_item)
-		--widgets_by_name.equip_button.content.visible = can_be_equipped
+		if not widgets_by_name then
+			return
+		end
 
 		local show_store_button = false
-		if element.purchase_offer then
-			widgets_by_name.weapon_store_button.content.visible = true
-			show_store_button = true
-		else
-			widgets_by_name.weapon_store_button.content.visible = false
+		local store_button = widgets_by_name.weapon_store_button
+
+		if store_button then
+			store_button.content.visible = element.purchase_offer and true or false
+			show_store_button = store_button.content.visible
 		end
 
 		-- move the item name widget to account for the store button...
-		if show_store_button == true then
-			widgets_by_name.item_name.offset[2] = widgets_by_name.item_name.offset[2] - 80
+		local item_name_widget = widgets_by_name.item_name
+
+		if show_store_button and item_name_widget then
+			item_name_widget.offset[2] = item_name_widget.offset[2] - 80
 		end
 
 		-- find if item is on wishlist
-		local item_on_wishlist = false
-		local widgets_by_name = self._widgets_by_name
-		local selected_item = self._previewed_item.__master_item
+		local selected_item = previewed_item and previewed_item.__master_item
+		local wishlist_button = widgets_by_name.wishlist_button
 
-		-- weapon skins
-		if selected_item and selected_item.item_type and selected_item.item_type == "WEAPON_SKIN" then
-			local previewed_item_name = selected_item.name
-			if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-				for i, item in pairs(wishlisted_items) do
-					if item.name == previewed_item_name then
-						item_on_wishlist = true
-					end
-				end
+		if wishlist_button then
+			local background_gradient = wishlist_button.style and wishlist_button.style.background_gradient
+
+			if background_gradient then
+				local item_on_wishlist = selected_item
+					and (selected_item.item_type == "WEAPON_SKIN" or selected_item.item_type == "WEAPON_TRINKET")
+					and mod.is_item_on_wishlist(selected_item.name)
+
+				background_gradient.default_color = item_on_wishlist and Color.terminal_text_warning_light(nil, true)
+					or Color.terminal_background_gradient(nil, true)
 			end
-		end
-
-		-- trinkets
-		if selected_item and selected_item.item_type and selected_item.item_type == "WEAPON_TRINKET" then
-			local previewed_item_name = selected_item.name
-			if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-				for i, item in pairs(wishlisted_items) do
-					if item.name == previewed_item_name then
-						item_on_wishlist = true
-					end
-				end
-			end
-		end
-
-		if item_on_wishlist == true then
-			widgets_by_name.wishlist_button.style.background_gradient.default_color =
-				Color.terminal_text_warning_light(nil, true)
-		else
-			widgets_by_name.wishlist_button.style.background_gradient.default_color =
-				Color.terminal_background_gradient(nil, true)
 		end
 
 		mod.update_wishlist_icons(self)
 
-		if
-			self._previewed_item
-			and self._previewed_item.__locked
-			and self._previewed_item.__locked == true
-			and self._previewed_item.__master_item.source == "premium_store"
-		then
-			widgets_by_name.wishlist_button.content.visible = true
-		else
-			widgets_by_name.wishlist_button.content.visible = false
-		end
-
 		Selected_purchase_offer = element.purchase_offer
 
-		if Selected_purchase_offer then
-			widgets_by_name.wishlist_button.content.visible = true
+		if wishlist_button then
+			local master_item = previewed_item and previewed_item.__master_item
+			wishlist_button.content.visible = (
+				previewed_item
+				and previewed_item.__locked == true
+				and master_item
+				and master_item.source == "premium_store"
+			)
+				or Selected_purchase_offer ~= nil
+				or false
 		end
 
 		if weapon_customization then
-			widgets_by_name.weapon_store_button.offset = {
-				-65,
-				-55,
-				0,
-			}
-			widgets_by_name.wishlist_button.offset = {
-				-5,
-				0,
-				0,
-			}
-		else
-			widgets_by_name.weapon_store_button.offset = {
-				-5,
-				-70,
-				0,
-			}
-
-			widgets_by_name.wishlist_button.offset = {
-				50,
-				-22,
-				2,
-			}
-
-			-- If store button isnt visible, need to move wishlist button to account for the infopanel position
-			if show_store_button == false then
-				widgets_by_name.wishlist_button.offset = {
-					25,
-					30,
-					2,
+			if store_button then
+				store_button.offset = {
+					-65,
+					-55,
+					0,
 				}
-			else
-				widgets_by_name.wishlist_button.offset = {
+			end
+
+			if wishlist_button then
+				wishlist_button.offset = {
+					-5,
+					0,
+					0,
+				}
+			end
+		else
+			if store_button then
+				store_button.offset = {
+					-5,
+					-70,
+					0,
+				}
+			end
+
+			if wishlist_button then
+				-- If store button isnt visible, need to move wishlist button to account for the infopanel position
+				wishlist_button.offset = show_store_button and {
 					50,
 					-22,
+					2,
+				} or {
+					25,
+					30,
 					2,
 				}
 			end
@@ -478,15 +487,9 @@ end)
 mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_enter", function(self)
 	mod.get_wishlist()
 
-	-- Updating the default widgets for the grid entries to add custom icons for wishlists, store prices etc...
-	local weapon_item_size = UISettings.weapon_item_size
-	local weapon_icon_size = UISettings.weapon_icon_size
-	local icon_size = UISettings.icon_size
-	local gadget_size = UISettings.gadget_size
-	local gadget_item_size = UISettings.gadget_item_size
-	local gadget_icon_size = UISettings.gadget_icon_size
-	local item_icon_size = UISettings.item_icon_size
+	local time_since_launch = Application.time_since_launch
 
+	-- Updating the default widgets for the grid entries to add custom icons for wishlists, store prices etc...
 	local symbol_text_style = table.clone(UIFontSettings.header_3)
 
 	symbol_text_style.text_color = Color.terminal_text_body_sub_header(255, true)
@@ -521,6 +524,11 @@ mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_enter", function(self)
 
 	local function item_change_function(content, style)
 		local hotspot = content.hotspot
+
+		if not hotspot then
+			return
+		end
+
 		local is_selected = hotspot.is_selected
 		local is_focused = hotspot.is_focused
 		local is_hover = hotspot.is_hover
@@ -547,6 +555,11 @@ mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_enter", function(self)
 
 	local function _symbol_text_change_function(content, style)
 		local hotspot = content.hotspot
+
+		if not hotspot then
+			return
+		end
+
 		local is_selected = hotspot.is_selected
 		local is_focused = hotspot.is_focused
 		local is_hover = hotspot.is_hover
@@ -604,12 +617,7 @@ mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_enter", function(self)
 		7,
 	}
 
-	local weapon_item_size = UISettings.weapon_item_size
 	local weapon_icon_size = UISettings.weapon_icon_size
-	local icon_size = UISettings.icon_size
-	local gadget_size = UISettings.gadget_size
-	local gadget_item_size = UISettings.gadget_item_size
-	local gadget_icon_size = UISettings.gadget_icon_size
 	local item_icon_size = UISettings.item_icon_size
 
 	local item_price_style = table.clone(UIFontSettings.body)
@@ -957,25 +965,30 @@ mod:hook_safe(CLASS.InventoryWeaponCosmeticsView, "on_enter", function(self)
 				color = Color.terminal_corner_selected(255, true),
 			},
 			visibility_function = function(content, style)
-				return content.element.new_item_marker
+				local element = content.element
+
+				return element and element.new_item_marker
 			end,
 			change_function = function(content, style)
+				local element = content.element
+
+				if not element then
+					return
+				end
+
 				local speed = 5
-				local anim_progress = 1 - (0.5 + math.sin(Application.time_since_launch() * speed) * 0.5)
+				local anim_progress = 1 - (0.5 + math.sin(time_since_launch() * speed) * 0.5)
 				local hotspot = content.hotspot
 
 				style.color[1] = 150 + anim_progress * 80
 
-				local hotspot = content.hotspot
+				if hotspot and (hotspot.is_selected or hotspot.on_hover_exit) then
+					element.new_item_marker = nil
 
-				if hotspot.is_selected or hotspot.on_hover_exit then
-					content.element.new_item_marker = nil
+					local item = element.real_item or element.item
 
-					local element = content.element
-					local item = element and (element.real_item or element.item)
-
-					if content.element.remove_new_marker_callback and item then
-						content.element.remove_new_marker_callback(item)
+					if element.remove_new_marker_callback and item then
+						element.remove_new_marker_callback(item)
 					end
 				end
 			end,
@@ -1029,13 +1042,7 @@ end)
 
 -- Quick check to see if item is locked... not a full can it be equipped, as that is handled beforehand to set the locked status in the weapon_cosmetics_view code.
 mod.can_item_be_equipped = function(self, selected_item)
-	local can_be_equipped = true
-
-	if selected_item.__locked and selected_item.__locked == true then
-		can_be_equipped = false
-	end
-
-	return can_be_equipped
+	return selected_item ~= nil and selected_item.__locked ~= true
 end
 
 ----------------------------------------------------------------------------------
@@ -1060,7 +1067,7 @@ CosmeticsInspectView._setup_background_world = function(self)
 	local archetype = profile and profile.archetype
 	local breed_name = archetype and archetype.breed or "human"
 	local breed = Breeds[breed_name]
-	local body_size = breed.body_size
+	local body_size = (breed and breed.body_size) or "human"
 	local default_camera_event_id = string.format("event_register_%s_cosmetics_preview_default_camera", body_size)
 
 	self[default_camera_event_id] = function(instance, camera_unit)
@@ -1075,13 +1082,16 @@ CosmeticsInspectView._setup_background_world = function(self)
 		local viewport_layer = CosmeticsInspectViewSettings.viewport_layer
 		local shading_environment = CosmeticsInspectViewSettings.shading_environment
 
-		instance._world_spawner:create_viewport(
-			camera_unit,
-			viewport_name,
-			viewport_type,
-			viewport_layer,
-			shading_environment
-		)
+		if instance._world_spawner then
+			instance._world_spawner:create_viewport(
+				camera_unit,
+				viewport_name,
+				viewport_type,
+				viewport_layer,
+				shading_environment
+			)
+		end
+
 		instance:_unregister_event(default_camera_event_id)
 	end
 
@@ -1090,8 +1100,9 @@ CosmeticsInspectView._setup_background_world = function(self)
 	self._item_camera_by_slot_id = {}
 
 	for slot_name, slot in pairs(ItemSlotSettings) do
-		local is_gear = slot.slot_type == "gear"
-		local is_body = slot.slot_type == "body"
+		local slot_type = slot and slot.slot_type
+		local is_gear = slot_type == "gear"
+		local is_body = slot_type == "body"
 		local is_companion_gear = slot_name == "slot_companion_gear_full"
 		local valid_player_slot = is_gear and not is_companion_gear
 
@@ -1132,7 +1143,9 @@ CosmeticsInspectView._setup_background_world = function(self)
 
 	local level_name = CosmeticsInspectViewSettings.level_name
 
-	self._world_spawner:spawn_level(level_name)
+	if self._world_spawner then
+		self._world_spawner:spawn_level(level_name)
+	end
 end
 
 CosmeticsInspectView._setup_weapon_preview = function(self, blur)
@@ -1202,38 +1215,40 @@ end
 
 CosmeticsInspectView._start_preview_item = function(self)
 	local item = self._preview_item
+	local widgets_by_name = self._widgets_by_name
 	self._previewed_item = item
 	self._spawn_player = true
 	self:_stop_previewing()
 
-	if self._widgets_by_name.portrait_preview_panel then
-		self._widgets_by_name.portrait_preview_panel.visible = false
-	end
-	if self._widgets_by_name.character_insignia then
-		self._widgets_by_name.character_insignia.visible = false
+	if widgets_by_name then
+		if widgets_by_name.portrait_preview_panel then
+			widgets_by_name.portrait_preview_panel.visible = false
+		end
+		if widgets_by_name.character_insignia then
+			widgets_by_name.character_insignia.visible = false
+		end
 	end
 
 	if item then
 		local item_display_name = item.display_name
 
-		if string.match(item_display_name, "unarmed") then
+		if item_display_name and string.match(item_display_name, "unarmed") then
 			return
 		end
 
-		local item_name = item.name
 		local selected_slot = self._selected_slot
 		local selected_slot_name = selected_slot and selected_slot.name
 		local presentation_profile = self._presentation_profile
-		local presentation_loadout = presentation_profile.loadout
+		local presentation_loadout = presentation_profile and presentation_profile.loadout
 
-		if selected_slot_name then
+		if presentation_loadout and selected_slot_name then
 			presentation_loadout[selected_slot_name] = item
 		end
 
 		local animation_slot = ANIMATION_SLOTS_MAP[selected_slot_name]
+		local context = self._context
 
-		if animation_slot then
-			local context = self._context
+		if animation_slot and context then
 			local state_machine = item.state_machine
 			local companion_state_machine = item.companion_state_machine
 			local item_animation_event = item.animation_event
@@ -1290,10 +1305,13 @@ CosmeticsInspectView._start_preview_item = function(self)
 
 			context.prop_item = context.prop_item or prop_item
 
-			if context.prop_item then
-				local prop_item_slot = context.prop_item.slots[1]
+			local prop_item_slots = context.prop_item and context.prop_item.slots
+			local prop_item_slot = prop_item_slots and prop_item_slots[1]
 
-				presentation_loadout[prop_item_slot] = context.prop_item
+			if prop_item_slot then
+				if presentation_loadout then
+					presentation_loadout[prop_item_slot] = context.prop_item
+				end
 
 				if self._profile_spawner then
 					self._profile_spawner:wield_slot(prop_item_slot)
@@ -1311,12 +1329,17 @@ CosmeticsInspectView._start_preview_item = function(self)
 		end
 
 		self.hide_character = false
+		local ui_manager = Managers.ui
+
 		if
-			Managers.ui:view_active("penance_overview_view")
-			or Managers.ui:view_active("inventory_weapon_cosmetics_view")
+			ui_manager
+			and (
+				ui_manager:view_active("penance_overview_view")
+				or ui_manager:view_active("inventory_weapon_cosmetics_view")
+			)
 		then
 			if item.item_type == "PORTRAIT_FRAME" then
-				if self._widgets_by_name.portrait_preview_panel then
+				if widgets_by_name and widgets_by_name.portrait_preview_panel then
 					self._preview_player = false
 					self._spawn_player = false
 					self._can_preview_with_gear = false
@@ -1326,7 +1349,7 @@ CosmeticsInspectView._start_preview_item = function(self)
 
 					self:_setup_weapon_preview()
 
-					self._widgets_by_name.portrait_preview_panel.visible = true
+					widgets_by_name.portrait_preview_panel.visible = true
 					local icon
 					if item.texture_resource then
 						icon = item.texture_resource
@@ -1334,13 +1357,16 @@ CosmeticsInspectView._start_preview_item = function(self)
 						icon = "content/ui/textures/nameplates/portrait_frames/default"
 					end
 
-					local widget = self._widgets_by_name.portrait_preview_panel
-					local material_values = widget.style.portrait_frame.material_values
+					local widget = widgets_by_name.portrait_preview_panel
+					local portrait_frame_style = widget.style and widget.style.portrait_frame
+					local material_values = portrait_frame_style and portrait_frame_style.material_values
 
-					material_values.portrait_frame_texture = icon
+					if material_values then
+						material_values.portrait_frame_texture = icon
+					end
 				end
 			elseif item.item_type == "CHARACTER_INSIGNIA" then
-				if self._widgets_by_name.character_insignia then
+				if widgets_by_name and widgets_by_name.character_insignia then
 					self._preview_player = false
 					self._spawn_player = false
 					self._can_preview_with_gear = false
@@ -1350,11 +1376,13 @@ CosmeticsInspectView._start_preview_item = function(self)
 
 					self:_setup_weapon_preview()
 
-					local widget = self._widgets_by_name.character_insignia
+					local widget = widgets_by_name.character_insignia
 					widget.visible = true
 					local cb = callback(self, "_cb_set_player_insignia", widget)
 
-					widget.content.insignia_load_id = Managers.ui:load_item_icon(item, cb)
+					if ui_manager then
+						widget.content.insignia_load_id = ui_manager:load_item_icon(item, cb)
+					end
 				end
 			elseif item.item_type == "WEAPON_TRINKET" then
 				self._preview_player = false
@@ -1382,7 +1410,8 @@ CosmeticsInspectView._start_preview_item = function(self)
 
 				self:_setup_weapon_preview()
 			elseif
-				item.item_type == "WEAPON_SKIN" and not Managers.ui:view_active("inventory_weapon_cosmetics_view")
+				item.item_type == "WEAPON_SKIN"
+				and (not ui_manager or not ui_manager:view_active("inventory_weapon_cosmetics_view"))
 			then
 				self._preview_player = false
 				self._spawn_player = false
@@ -1432,13 +1461,24 @@ CosmeticsInspectView._start_preview_item = function(self)
 
 			self._image_url = url
 
-			Managers.url_loader:load_texture(url)
+			if url and Managers.url_loader then
+				Managers.url_loader:load_texture(url)
+			end
 
-			self._widgets_by_name.bundle_background.style.bundle.material_values.texture_map = texture_data.texture
+			local bundle_widget = widgets_by_name and widgets_by_name.bundle_background
+			local bundle_style = bundle_widget and bundle_widget.style and bundle_widget.style.bundle
+			local material_values = bundle_style and bundle_style.material_values
+
+			if material_values then
+				material_values.texture_map = texture_data.texture
+			end
 		end
 
+		local bundle_type = self._bundle_data.type
+		local item_type_localization = bundle_type and UISettings.item_type_localization_lookup[Utf8.upper(bundle_type)]
+
 		local title_item_data = {
-			item_type = Localize(UISettings.item_type_localization_lookup[Utf8.upper(self._bundle_data.type)]),
+			item_type = item_type_localization and Localize(item_type_localization) or "",
 			display_name = self._bundle_data.title,
 		}
 
@@ -1451,11 +1491,39 @@ end
 -- COPIED FROM PENANCES_IMPROVED END ---------------------------------------------
 ----------------------------------------------------------------------------------
 
+local master_items_get_cached = MasterItems.get_cached
+local master_items_get_cached_version = MasterItems.get_cached_version
+
+local function update_master_data(item_instance)
+	if MasterItems.update_master_data then
+		return MasterItems.update_master_data(item_instance)
+	end
+
+	local master_item = rawget(item_instance, "__master_item")
+	local item_name = master_item and master_item.name
+	local cached_items = master_items_get_cached()
+	local cached_master_item = item_name and cached_items and cached_items[item_name]
+
+	if not cached_master_item then
+		return false
+	end
+
+	rawset(item_instance, "__master_item", cached_master_item)
+	rawset(item_instance, "__master_ver", master_items_get_cached_version())
+
+	return true
+end
+
 local function _item_plus_overrides(item, gear, gear_id, is_preview_item)
+	if not item then
+		return nil
+	end
+
 	local gearid = math.uuid() or gear_id
+	local item_id = item.name or (gear and gear.masterDataInstance and gear.masterDataInstance.id) or "unknown"
 
 	local masterDataInstance = {
-		id = item.name,
+		id = item_id,
 	}
 
 	local slots = {
@@ -1470,6 +1538,7 @@ local function _item_plus_overrides(item, gear, gear_id, is_preview_item)
 
 	local item_instance = {
 		__master_item = item,
+		__master_ver = master_items_get_cached_version(),
 		__gear = __gear,
 		__gear_id = gearid,
 		__original_gear_id = is_preview_item and gear_id,
@@ -1481,22 +1550,10 @@ local function _item_plus_overrides(item, gear, gear_id, is_preview_item)
 		__index = function(t, field_name)
 			local master_ver = rawget(item_instance, "__master_ver")
 
-			if master_ver ~= MasterItems.get_cached_version() then
-				if MasterItems and MasterItems.update_master_data then
-					local success = MasterItems.update_master_data(item_instance)
+			if master_ver ~= master_items_get_cached_version() and not update_master_data(item_instance) then
+				Log.error("MasterItems", "[_item_plus_overrides][1] could not update master data with %s", item_id)
 
-					if not success then
-						Log.error(
-							"MasterItems",
-							"[_item_plus_overrides][1] could not update master data with %s",
-							gear.masterDataInstance.id
-						)
-
-						return nil
-					end
-				else
-					return nil
-				end
+				return nil
 			end
 
 			if field_name == "gear_id" then
@@ -1510,10 +1567,7 @@ local function _item_plus_overrides(item, gear, gear_id, is_preview_item)
 			local master_item = rawget(item_instance, "__master_item")
 
 			if not master_item then
-				Log.warning(
-					"MasterItemCache",
-					string.format("No master data for item with id %s", gear.masterDataInstance.id)
-				)
+				Log.warning("MasterItemCache", string.format("No master data for item with id %s", item_id))
 
 				return nil
 			end
@@ -1540,21 +1594,12 @@ local function _item_plus_overrides(item, gear, gear_id, is_preview_item)
 		end,
 	})
 
-	if MasterItems and MasterItems.update_master_data then
-		local success = MasterItems.update_master_data(item_instance)
+	if not update_master_data(item_instance) then
+		Log.error("MasterItems", "[_item_plus_overrides][2] could not update master data with %s", item_id)
 
-		if not success then
-			Log.error(
-				"MasterItems",
-				"[_item_plus_overrides][2] could not update master data with %s",
-				gear.masterDataInstance.id
-			)
-
-			return nil
-		end
-	else
 		return nil
 	end
+
 	return item_instance
 end
 
@@ -1616,42 +1661,39 @@ local add_definitions = function(definitions)
 			original_text = Utf8.upper(Localize("loc_VLWC_wishlist")),
 			hotspot = {},
 		})
-	local should_add_inspect = true
+	local legend_inputs = definitions.legend_inputs
 
-	local inspect_index = 0
-	for i = 1, #definitions.legend_inputs do
-		if definitions.legend_inputs[i].on_pressed_callback == "cb_on_inspect_pressed" then
+	if not legend_inputs then
+		return
+	end
+
+	local inspect_index = #legend_inputs + 1
+
+	for i = 1, #legend_inputs do
+		local legend_input = legend_inputs[i]
+
+		if legend_input and legend_input.on_pressed_callback == "cb_on_inspect_pressed" then
 			inspect_index = i
 		end
 	end
 
-	if should_add_inspect then
-		definitions.legend_inputs[inspect_index] = {
+	do
+		legend_inputs[inspect_index] = {
 			on_pressed_callback = "cb_on_inspect_pressed",
 			input_action = "hotkey_item_inspect",
 			display_name = "loc_VLWC_inspect",
 			alignment = "right_alignment",
 			visibility_function = function(parent)
-				if parent._previewed_item then
-					local previewed_item = parent._previewed_item
+				local previewed_item = parent and parent._previewed_item
+				local item_types = UISettings.ITEM_TYPES
 
-					if previewed_item then
-						local item_type = previewed_item.item_type
-						local ITEM_TYPES = UISettings.ITEM_TYPES
+				if previewed_item and item_types and not previewed_item.empty_item then
+					local item_type = previewed_item.item_type
 
-						if previewed_item.empty_item then
-							return false
-						end
-
-						if
-							item_type == ITEM_TYPES.WEAPON_MELEE
-							or item_type == ITEM_TYPES.WEAPON_RANGED
-							or item_type == ITEM_TYPES.WEAPON_SKIN
-							or item_type == ITEM_TYPES.WEAPON_TRINKET
-						then
-							return true
-						end
-					end
+					return item_type == item_types.WEAPON_MELEE
+						or item_type == item_types.WEAPON_RANGED
+						or item_type == item_types.WEAPON_SKIN
+						or item_type == item_types.WEAPON_TRINKET
 				end
 
 				return false
@@ -1802,12 +1844,17 @@ end
 
 for i = 1, #CATEGORY_LAYOUT do
 	local category_layout = CATEGORY_LAYOUT[i]
+	local sub_category_ids = category_layout and category_layout.sub_category_ids
 
-	for ii = 1, #category_layout.sub_category_ids do
-		local sub_category_id = category_layout.sub_category_ids[ii]
+	if sub_category_ids then
+		for ii = 1, #sub_category_ids do
+			local sub_category_layout = STORE_LAYOUT_BY_ID[sub_category_ids[ii]]
 
-		STORE_LAYOUT_BY_ID[sub_category_id].category_index = i
-		STORE_LAYOUT_BY_ID[sub_category_id].index_in_category = ii
+			if sub_category_layout then
+				sub_category_layout.category_index = i
+				sub_category_layout.index_in_category = ii
+			end
+		end
 	end
 end
 
@@ -1816,12 +1863,10 @@ local opened_store = false
 Category_index = 1
 
 StoreView._on_page_index_selected = function(self, page_index, select_element)
-	local category_index = self._selected_sub_category_index
-	local category_layout = STORE_LAYOUT[category_index]
-	local category_name = category_layout.telemetry_name
+	local category_layout = STORE_LAYOUT[self._selected_sub_category_index]
 	local category_pages_layout_data = self._category_pages_layout_data
 
-	if not category_pages_layout_data then
+	if not category_layout or not category_pages_layout_data then
 		return
 	end
 
@@ -1834,30 +1879,48 @@ StoreView._on_page_index_selected = function(self, page_index, select_element)
 	-- Item search: find the purchase offer and navigate/select
 	if not select_element and Selected_purchase_offer and not opened_store then
 		opened_store = true
+
 		for i = 1, #category_pages_layout_data do
-			local page_elements = category_pages_layout_data[i].elements
-			for j = 1, #page_elements do
-				local page_element = page_elements[j]
-				if page_element.offer and page_element.offer.offerId == Selected_purchase_offer.offerId then
-					if i == page_index then
-						select_element = page_element
-					else
-						self:_on_page_index_selected(i, page_element)
-						return
+			local page_data = category_pages_layout_data[i]
+			local page_elements = page_data and page_data.elements
+
+			if page_elements then
+				for j = 1, #page_elements do
+					local page_element = page_elements[j]
+					local offer = page_element and page_element.offer
+
+					if offer and offer.offerId == Selected_purchase_offer.offerId then
+						if i == page_index then
+							select_element = page_element
+						else
+							self:_on_page_index_selected(i, page_element)
+							return
+						end
 					end
 				end
 			end
 		end
 	end
 
-	self:_set_telemetry_name(category_name, page_index)
+	self:_set_telemetry_name(category_layout.telemetry_name, page_index)
 
 	local previous_page_index = self._selected_page_index
 
 	self._selected_page_index = page_index
 
-	self._widgets_by_name.navigation_arrow_left.content.visible = page_index > 1
-	self._widgets_by_name.navigation_arrow_right.content.visible = page_index < #self._category_pages_layout_data
+	local widgets_by_name = self._widgets_by_name
+
+	if widgets_by_name then
+		local left_arrow = widgets_by_name.navigation_arrow_left
+		local right_arrow = widgets_by_name.navigation_arrow_right
+
+		if left_arrow then
+			left_arrow.content.visible = page_index > 1
+		end
+		if right_arrow then
+			right_arrow.content.visible = page_index < #category_pages_layout_data
+		end
+	end
 
 	if self._page_panel then
 		self._page_panel:set_selected_index(page_index)
@@ -1880,15 +1943,22 @@ StoreView._on_page_index_selected = function(self, page_index, select_element)
 	sequence_promise:next(function()
 		self:_setup_grid(elements, grid_settings)
 
+		local grid_widgets = self._grid_widgets
 		local image_promises = {}
 
-		for i = 1, #self._grid_widgets do
-			self._grid_widgets[i].alpha_multiplier = 0
+		if grid_widgets then
+			for i = 1, #grid_widgets do
+				local grid_widget = grid_widgets[i]
 
-			local image_promise = self._grid_widgets[i].config._texture_load_promise
+				if grid_widget then
+					grid_widget.alpha_multiplier = 0
 
-			if image_promise then
-				table.insert(image_promises, image_promise)
+					local image_promise = grid_widget.config and grid_widget.config._texture_load_promise
+
+					if image_promise then
+						image_promises[#image_promises + 1] = image_promise
+					end
+				end
 			end
 		end
 
@@ -1905,7 +1975,11 @@ StoreView._on_page_index_selected = function(self, page_index, select_element)
 				return
 			end)
 			:next(function()
-				if select_element then
+				if self._destroyed or not self._grid_widgets then
+					return
+				end
+
+				if select_element and select_element.index then
 					self:_set_selected_grid_index(select_element.index)
 					StoreView.cb_on_grid_entry_left_pressed(self, nil, select_element)
 				end
@@ -1926,14 +2000,22 @@ StoreView._initialize_opening_page = function(self)
 		store_category_index = Category_index
 	end
 
+	if not STORE_LAYOUT[store_category_index] then
+		store_category_index = 1
+	end
+
 	local path = {
 		sub_category_index = store_category_index,
 		page_index = 1,
 	}
+	local context = self._context
+	local target_storefront = context and context.target_storefront
 
-	if self._context.target_storefront then
+	if target_storefront then
 		for i = 1, #STORE_LAYOUT do
-			if STORE_LAYOUT[i].storefront == self._context.target_storefront then
+			local store_layout = STORE_LAYOUT[i]
+
+			if store_layout and store_layout.storefront == target_storefront then
 				path.sub_category_index = i
 			end
 		end
@@ -1948,7 +2030,7 @@ local function items_by_name(entry_array, is_item)
 	if entry_array then
 		for i = 1, #entry_array do
 			local entry = entry_array[i]
-			local item = is_item and entry or entry.item
+			local item = is_item and entry or entry and entry.item
 			local name = item and item.name
 
 			if name then
@@ -1965,9 +2047,21 @@ InventoryWeaponCosmeticsView._prepare_layout_data = function(self)
 	local tabs_content = self._tabs_content
 	local items_by_slot = self._items_by_slot
 	local layout_by_slot = {}
+	local empty_table = {}
+
+	self._weapon_cosmetic_layouts_by_slot = layout_by_slot
+
+	if not tabs_content or not items_by_slot then
+		return
+	end
 
 	for i = 1, #tabs_content do
 		local tab_content = tabs_content[i]
+
+		if not tab_content then
+			break
+		end
+
 		local slot_name = tab_content.slot_name
 		local item_type = tab_content.item_type
 		local items = items_by_slot[slot_name]
@@ -1981,7 +2075,7 @@ InventoryWeaponCosmeticsView._prepare_layout_data = function(self)
 		local selected_slot = ItemSlotSettings[slot_name]
 		local achievement_items = self:_achievement_items(slot_name)
 		local player = self._preview_player
-		local profile = player:profile()
+		local profile = player and player:profile()
 		local remove_new_marker_callback = self._parent and callback(self._parent, "remove_new_item_mark")
 		local locked_achievement_items_by_name = items_by_name(achievement_items, false)
 		local locked_store_items_by_name = items_by_name(store_items, false)
@@ -1989,64 +2083,73 @@ InventoryWeaponCosmeticsView._prepare_layout_data = function(self)
 		local locked_premium_items_by_name = items_by_name(premium_items, false)
 
 		---------------------------------------------
-		local custom_items = items.custom
+		local custom_items = (items and items.custom) or empty_table
 		--------------------------------------------
 
 		if inventory_items then
 			for i = 1, #inventory_items do
 				local inventory_item = inventory_items[i]
-				local is_empty = inventory_item.empty_item
-				local item
 
-				if is_empty then
-					item = get_empty_item_function(self._selected_item, slot_name, item_type)
-				else
-					item = inventory_item.item
-				end
+				if inventory_item then
+					local is_empty = inventory_item.empty_item
+					local item
 
-				if item then
-					local item_name = item.name
+					if is_empty then
+						item = get_empty_item_function
+							and get_empty_item_function(self._selected_item, slot_name, item_type)
+					else
+						item = inventory_item.item
+					end
 
-					local found_achievement = locked_achievement_items_by_name[item_name]
+					if item then
+						local item_name = item.name
 
-					locked_achievement_items_by_name[item_name] = nil
+						local found_achievement = locked_achievement_items_by_name[item_name]
 
-					local found_store = locked_store_items_by_name[item_name]
+						locked_achievement_items_by_name[item_name] = nil
 
-					locked_store_items_by_name[item_name] = nil
+						local found_store = locked_store_items_by_name[item_name]
 
-					local found_penance_track = locked_penance_track_items_by_name[item_name]
+						locked_store_items_by_name[item_name] = nil
 
-					locked_penance_track_items_by_name[item_name] = nil
-					locked_premium_items_by_name[item_name] = nil
+						local found_penance_track = locked_penance_track_items_by_name[item_name]
 
-					local gear_id = item.gear_id
-					local is_new = self._context
-						and self._context.new_items_gear_ids
-						and self._context.new_items_gear_ids[gear_id]
-					local visual_item = is_empty and item
-						or generate_visual_item_function(item, self._selected_item, item_type)
-					local real_item = not is_empty and item or nil
+						locked_penance_track_items_by_name[item_name] = nil
+						locked_premium_items_by_name[item_name] = nil
 
-					layout_count = layout_count + 1
-					layout[layout_count] = {
-						widget_type = "item_icon",
-						is_empty = is_empty,
-						item = visual_item,
-						real_item = real_item,
-						slot = selected_slot,
-						achievement = found_achievement,
-						penance_track = found_penance_track,
-						store = found_store,
-						new_item_marker = is_new,
-						remove_new_marker_callback = remove_new_marker_callback,
-						profile = profile,
-						sort_group = is_empty and 0 or 1,
-						render_size = {
-							256,
-							128,
-						},
-					}
+						local gear_id = item.gear_id
+						local is_new = self._context
+							and self._context.new_items_gear_ids
+							and self._context.new_items_gear_ids[gear_id]
+						local visual_item = is_empty and item
+							or generate_visual_item_function and generate_visual_item_function(
+								item,
+								self._selected_item,
+								item_type
+							)
+							or item
+						local real_item = not is_empty and item or nil
+
+						layout_count = layout_count + 1
+						layout[layout_count] = {
+							widget_type = "item_icon",
+							is_empty = is_empty,
+							item = visual_item,
+							real_item = real_item,
+							slot = selected_slot,
+							achievement = found_achievement,
+							penance_track = found_penance_track,
+							store = found_store,
+							new_item_marker = is_new,
+							remove_new_marker_callback = remove_new_marker_callback,
+							profile = profile,
+							sort_group = is_empty and 0 or 1,
+							render_size = {
+								256,
+								128,
+							},
+						}
+					end
 				end
 			end
 		end
@@ -2165,59 +2268,60 @@ InventoryWeaponCosmeticsView._prepare_layout_data = function(self)
 
 		-- Check that the custom item is not already included in the layout and add to the layout...
 		for _, custom_item in pairs(custom_items) do
-			local continue = true
-			local skin_name = ""
+			if custom_item and custom_item.item and custom_item.real_item then
+				local continue = true
+				local skin_name = ""
 
-			-- set rarity to that of the custom item...
-			custom_item.item.rarity = custom_item.real_item.rarity
+				-- set rarity to that of the custom item...
+				custom_item.item.rarity = custom_item.real_item.rarity
 
-			if custom_item.real_item and custom_item.real_item.__master_item then
-				skin_name = custom_item.real_item.__master_item.display_name
-			end
-
-			if custom_item.slot_name ~= slot_name then
-				--continue = false
-			end
-
-			-- Only dedupe against OWNED inventory items. The penance_track/store lists contain
-			-- every reward/offer regardless of ownership, so deduping against them would hide
-			-- locked penance, commissary and Hestia's Blessings cosmetics entirely.
-			for _, default_item in pairs(inventory_items or {}) do
-				if
-					default_item.item
-					and default_item.item.__master_item
-					and default_item.item.__master_item.display_name == skin_name
-				then
-					continue = false
+				if custom_item.real_item.__master_item then
+					skin_name = custom_item.real_item.__master_item.display_name
 				end
 
-				if default_item.item and default_item.item and default_item.item.display_name == skin_name then
-					continue = false
+				if custom_item.slot_name ~= slot_name then
+					--continue = false
 				end
-			end
 
-			-- also dedupe against premium items if present
-			--[[if premium_items then
-				for _, default_item in pairs(premium_items) do
+				-- Only dedupe against OWNED inventory items. The penance_track/store lists contain
+				-- every reward/offer regardless of ownership, so deduping against them would hide
+				-- locked penance, commissary and Hestia's Blessings cosmetics entirely.
+				for _, default_item in pairs(inventory_items or empty_table) do
 					if
-						default_item.item
+						default_item
+						and default_item.item
 						and default_item.item.__master_item
 						and default_item.item.__master_item.display_name == skin_name
 					then
 						continue = false
 					end
 
-					if default_item.item and default_item.item and default_item.item.display_name == skin_name then
+					if default_item and default_item.item and default_item.item.display_name == skin_name then
 						continue = false
 					end
 				end
-			end]]
 
-			if continue == true then
-				local visual_item = generate_visual_item_function(custom_item.item, self._selected_item, item_type)
+				-- also dedupe against premium items if present
+				--[[if premium_items then
+					for _, default_item in pairs(premium_items) do
+						if
+							default_item.item
+							and default_item.item.__master_item
+							and default_item.item.__master_item.display_name == skin_name
+						then
+							continue = false
+						end
 
-				layout_count = layout_count + 1
-				layout[layout_count] = custom_item
+						if default_item.item and default_item.item and default_item.item.display_name == skin_name then
+							continue = false
+						end
+					end
+				end]]
+
+				if continue == true then
+					layout_count = layout_count + 1
+					layout[layout_count] = custom_item
+				end
 			end
 		end
 
@@ -2243,15 +2347,30 @@ end
 
 -- Override fetch inventory items to include commodore's items...
 InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
-	local local_player_id = 1
-	local player = Managers.player:local_player(local_player_id)
-	local character_id = player:character_id()
+	local player_manager = Managers.player
+	local player = player_manager and player_manager:local_player(1)
+	local character_id = player and player:character_id()
+	local data_service = Managers.data_service
+	local gear_service = data_service and data_service.gear
+	local store_service = data_service and data_service.store
+	local penance_service = data_service and data_service.penance_track
 	local selected_item = self._selected_item
+	local promise_container = self._promise_container
 	local promises = {}
 	local tabs_content = self._tabs_content
+	local empty_table = {}
+
+	if not promise_container or not tabs_content then
+		return Promise.resolved()
+	end
 
 	for i = 1, #tabs_content do
 		local tab_content = tabs_content[i]
+
+		if not tab_content then
+			break
+		end
+
 		local slot_name = tab_content.slot_name
 		local item_type = tab_content.item_type
 		local get_empty_item_function = tab_content.get_empty_item
@@ -2271,8 +2390,7 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 		custom_items["slot_trinket_1"] = {}
 
 		-- Get all weapon cosmetics...
-		local weapon_cosmetics = {}
-		weapon_cosmetics = mod.get_weapon_cosmetic_items(self)
+		local weapon_cosmetics = mod.get_weapon_cosmetic_items(self) or empty_table
 		local selected_item_slot = "slot_weapon_skin"
 
 		for _, item in pairs(weapon_cosmetics) do
@@ -2287,16 +2405,18 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 				end
 
 				if valid then
-					if item.slots and string.find(item.slots[1], "slot_trinket") then
+					local first_slot = item.slots and item.slots[1]
+
+					if first_slot and string.find(first_slot, "slot_trinket") then
 						selected_item_slot = "slot_trinket_1"
 					else
 						selected_item_slot = "slot_weapon_skin"
 					end
 
-					local visual_item
 					local continue = true
-
-					local visual_item = generate_visual_item_function(item, selected_item, item_type)
+					local visual_item = generate_visual_item_function
+							and generate_visual_item_function(item, selected_item, item_type)
+						or item
 
 					local gear_id = item.gear_id
 					local is_new = self._context
@@ -2323,17 +2443,7 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 					end
 
 					-- find if item is on wishlist
-					local item_on_wishlist = false
-
-					if wishlisted_items ~= nil and not table.is_empty(wishlisted_items) then
-						for _, wishlisted_entry in pairs(wishlisted_items) do
-							if wishlisted_entry and wishlisted_entry.name == item.name then
-								item_on_wishlist = true
-
-								break
-							end
-						end
-					end
+					local item_on_wishlist = mod.is_item_on_wishlist(item.name)
 
 					if continue then
 						table.insert(custom_items[selected_item_slot], {
@@ -2366,22 +2476,25 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 		local slot_promises = {}
 
 		-- Inventory
-		slot_promises[#slot_promises + 1] = self._promise_container
-			:cancel_on_destroy(Managers.data_service.gear:fetch_inventory(character_id, slot_filter, item_type_filter))
-			:next(function(items)
-				if self._destroyed then
-					return
-				end
+		local inventory_promise = gear_service
+				and gear_service:fetch_inventory(character_id, slot_filter, item_type_filter)
+			or Promise.resolved()
 
-				local items_data = {}
+		slot_promises[#slot_promises + 1] = promise_container:cancel_on_destroy(inventory_promise):next(function(items)
+			if self._destroyed then
+				return
+			end
 
-				if get_empty_item_function then
-					items_data[#items_data + 1] = { empty_item = true }
-				end
+			local items_data = {}
 
-				local equipped_item_name = self:equipped_item_name_in_slot(slot_name)
+			if get_empty_item_function then
+				items_data[#items_data + 1] = { empty_item = true }
+			end
 
-				for gear_id, item in pairs(items) do
+			local equipped_item_name = self:equipped_item_name_in_slot(slot_name)
+
+			for gear_id, item in pairs(items or empty_table) do
+				if item then
 					local item_name = item.name
 					local item_equipped = equipped_item_name == item_name
 
@@ -2393,7 +2506,9 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 						end
 					end
 
-					self._inventory_items[#self._inventory_items + 1] = item
+					if self._inventory_items then
+						self._inventory_items[#self._inventory_items + 1] = item
+					end
 
 					-- Remove purchased items from wishlist on inventory load
 					mod.remove_item_from_wishlist(item_name)
@@ -2407,93 +2522,108 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 						items_data[#items_data + 1] = { item = item }
 					end
 				end
+			end
 
-				return Promise.resolved(items_data)
-			end)
+			return Promise.resolved(items_data)
+		end)
 
 		-- Credits store (non-premium)
-		slot_promises[#slot_promises + 1] = self._promise_container
-			:cancel_on_destroy(Managers.data_service.store:get_credits_weapon_cosmetics_store())
-			:next(function(data)
-				local offers = data.offers
-				return self:_parse_store_items(slot_name, offers, {})
-			end)
+		local credits_promise = store_service and store_service:get_credits_weapon_cosmetics_store()
+			or Promise.resolved()
+
+		slot_promises[#slot_promises + 1] = promise_container:cancel_on_destroy(credits_promise):next(function(data)
+			local offers = data and data.offers or empty_table
+			return self:_parse_store_items(slot_name, offers, {})
+		end)
 
 		-- Penance track
-		slot_promises[#slot_promises + 1] = self._promise_container
-			:cancel_on_destroy(Managers.data_service.penance_track:get_track(PENANCE_TRACK_ID))
-			:next(function(data)
-				local penance_track_items = {}
-				local tiers = data and data.tiers
+		local penance_promise = penance_service and penance_service:get_track(PENANCE_TRACK_ID) or Promise.resolved()
 
-				if tiers then
-					for i = 1, #tiers do
-						local tier = tiers[i]
-						local tier_rewards = tier.rewards
+		slot_promises[#slot_promises + 1] = promise_container:cancel_on_destroy(penance_promise):next(function(data)
+			local penance_track_items = {}
+			local tiers = data and data.tiers
 
-						if tier_rewards then
-							for reward_name, reward in pairs(tier_rewards) do
-								if reward.type == "item" then
-									local reward_item = MasterItems.get_item(reward.id)
+			if tiers then
+				for i = 1, #tiers do
+					local tier = tiers[i]
+					local tier_rewards = tier and tier.rewards
 
-									if
-										reward_item
-										and self:_item_valid_by_current_pattern(reward_item)
-										and table.find(reward_item.slots, slot_name)
-									then
-										penance_track_items[#penance_track_items + 1] = {
-											item = reward_item,
-											label = Localize("loc_item_source_penance_track"),
-										}
-									end
+					if tier_rewards then
+						for reward_name, reward in pairs(tier_rewards) do
+							if reward and reward.type == "item" then
+								local reward_item = MasterItems.get_item(reward.id)
+								local reward_slots = reward_item and reward_item.slots
+
+								if
+									reward_item
+									and reward_slots
+									and self:_item_valid_by_current_pattern(reward_item)
+									and table.find(reward_slots, slot_name)
+								then
+									penance_track_items[#penance_track_items + 1] = {
+										item = reward_item,
+										label = Localize("loc_item_source_penance_track"),
+									}
 								end
 							end
 						end
 					end
 				end
+			end
 
-				return Promise.resolved(penance_track_items)
-			end)
+			return Promise.resolved(penance_track_items)
+		end)
 
 		-- Premium store (new source behavior): collect all archetypes and merge
-		local premium_store_promises = Promise.resolved({})
+		local premium_store_promises = {}
 		local count = 0
 
-		for archetype_name, archetype_data in pairs(Archetypes) do
-			count = count + 1
+		for _, archetype_data in pairs(Archetypes) do
+			if archetype_data then
+				count = count + 1
 
-			local archetype_name = archetype_data.name
-			local has_premium_store = Managers.data_service.store:has_character_premium_store(archetype_name)
+				local archetype_name = archetype_data.name
+				local has_premium_store = store_service
+					and archetype_name
+					and store_service:has_character_premium_store(archetype_name)
 
-			if has_premium_store then
-				premium_store_promises[count] = self._promise_container
-					:cancel_on_destroy(Managers.data_service.store:get_character_premium_store(archetype_name))
-					:next(function(data)
-						-- Empty/unavailable storefronts resolve to nil, guard against that.
-						local offers = data and data.offers or {}
-						local catalog_validity = data and data.catalog_validity
-						local valid_to = catalog_validity and catalog_validity.valid_to
+				if has_premium_store then
+					premium_store_promises[count] = promise_container
+						:cancel_on_destroy(store_service:get_character_premium_store(archetype_name))
+						:next(function(data)
+							-- Empty/unavailable storefronts resolve to nil, guard against that.
+							local offers = data and data.offers or {}
+							local catalog_validity = data and data.catalog_validity
+							local valid_to = catalog_validity and catalog_validity.valid_to
 
-						self._premium_rotation_ends_at = valid_to
+							self._premium_rotation_ends_at = valid_to
 
-						return self:_parse_store_items(slot_name, offers, {})
-					end)
-			else
-				premium_store_promises[count] = Promise.resolved({})
+							return self:_parse_store_items(slot_name, offers, {})
+						end)
+				else
+					premium_store_promises[count] = Promise.resolved(empty_table)
+				end
 			end
 		end
 
 		slot_promises[#slot_promises + 1] = Promise.all(unpack(premium_store_promises)):next(function(stores)
 			local merged_stores = {}
+
 			for i = 1, #stores do
-				table.merge(merged_stores, stores[i])
+				local store_items = stores[i]
+
+				if type(store_items) == "table" then
+					table.merge(merged_stores, store_items)
+				end
 			end
+
 			return merged_stores
 		end)
 
 		-- Consolidate per-tab
 		promises[i] = Promise.all(unpack(slot_promises)):next(function(items)
-			local newitems = {}
+			local newitems = empty_table
+			local slot_results = items or empty_table
 
 			if tab_content.slot_name == "slot_weapon_skin" then
 				newitems = custom_items["slot_weapon_skin"]
@@ -2502,47 +2632,54 @@ InventoryWeaponCosmeticsView._fetch_inventory_items = function(self)
 			end
 
 			return {
-				items = items[1],
-				store_items = items[2],
-				penance_track_items = items[3],
-				premium_items = items[4],
+				items = slot_results[1] or empty_table,
+				store_items = slot_results[2] or empty_table,
+				penance_track_items = slot_results[3] or empty_table,
+				premium_items = slot_results[4] or empty_table,
 				custom = newitems,
 			}
 		end)
 	end
-	return self._promise_container
+	return promise_container
 		:cancel_on_destroy(Promise.all(unpack(promises)))
 		:next(function(items_data)
 			self._items_by_slot = {}
 
-			for i = 1, #items_data do
-				local tab_content = tabs_content[i]
-				local slot_name = tab_content.slot_name
+			local slot_items_data = items_data or empty_table
 
-				self._items_by_slot[slot_name] = items_data[i]
+			for i = 1, #slot_items_data do
+				local tab_content = tabs_content[i]
+
+				if tab_content and tab_content.slot_name then
+					self._items_by_slot[tab_content.slot_name] = slot_items_data[i]
+				end
 			end
 		end)
 		:catch(function(items_data)
 			self._items_by_slot = {}
 
+			local slot_items_data = type(items_data) == "table" and items_data or empty_table
+
 			if type(items_data) == "table" then
-				for i = 1, #items_data do
-					local rejected = items_data[i]
+				for i = 1, #slot_items_data do
+					local rejected = slot_items_data[i]
 
 					if
 						type(rejected) == "table"
 						and rejected.code
+						and Managers.backend
 						and Managers.backend:is_retryable_error_code(rejected.code)
 					then
 						self._refresh_in_seconds = 5
 					end
 				end
 
-				for i = 1, #items_data do
+				for i = 1, #slot_items_data do
 					local tab_content = tabs_content[i]
-					local slot_name = tab_content.slot_name
 
-					self._items_by_slot[slot_name] = items_data[i]
+					if tab_content and tab_content.slot_name then
+						self._items_by_slot[tab_content.slot_name] = slot_items_data[i]
+					end
 				end
 			end
 		end)
@@ -2553,8 +2690,8 @@ mod.get_weapon_cosmetic_items = function(self)
 
 	local weapon_cosmetic_items = {}
 
-	local item_definitions = MasterItems.get_cached()
-	local feature_flags_table = Application.get_feature_flags_table()
+	local item_definitions = master_items_get_cached() or {}
+	local feature_flags_table = Application.get_feature_flags_table() or {}
 	local owned_item_names = {}
 	local inventory_items = self._inventory_items or {}
 
@@ -2566,8 +2703,12 @@ mod.get_weapon_cosmetic_items = function(self)
 		end
 	end
 
-	for item_name, item in pairs(item_definitions) do
+	for _, item in pairs(item_definitions) do
 		repeat
+			if not item then
+				break
+			end
+
 			local slots = item.slots
 			local slot = slots and slots[1]
 
@@ -2575,11 +2716,12 @@ mod.get_weapon_cosmetic_items = function(self)
 				-- filter out skins for wrong weapon types
 				if slot == "slot_weapon_skin" then
 					local is_item_stripped = true
+					local feature_flags = item.feature_flags
 
-					if table.size(item.feature_flags) == 0 then
+					if not feature_flags or table.size(feature_flags) == 0 then
 						is_item_stripped = false
 					else
-						for _, feature_flag in pairs(item.feature_flags) do
+						for _, feature_flag in pairs(feature_flags) do
 							if feature_flags_table[feature_flag] == true then
 								is_item_stripped = false
 
@@ -2612,105 +2754,97 @@ end
 -- add my custom functions to the weapons view...
 mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_weapon_cosmetics_view", function(instance)
 	instance.cb_on_wishlist_pressed = function(self)
-		if not self._previewed_item then
+		local item = self._previewed_item
+		local master = item and item.__master_item
+
+		if not master or not master.name then
 			return
 		end
 
-		local item = self._previewed_item
 		local widgets_by_name = self._widgets_by_name
-		local temp = {}
-		local previewed_item_name, previewed_item_dev_name, previewed_item_display_name, previewed_item_gearid
+		local wishlist_button = widgets_by_name and widgets_by_name.wishlist_button
+		local background_gradient = wishlist_button
+			and wishlist_button.style
+			and wishlist_button.style.background_gradient
+		local temp = {
+			parent_item = "",
+		}
 		local already_on_wishlist = false
+		local item_type = master.item_type
+
+		if item_type ~= "WEAPON_SKIN" and item_type ~= "WEAPON_TRINKET" then
+			return
+		end
+
+		temp.name = master.name
+		temp.dev_name = master.dev_name
+		temp.gearid = item.__gear_id
+		temp.display_name = master.display_name
+
+		if item_type == "WEAPON_SKIN" then
+			local item_details = ItemUtils.weapon_skin_preview_item(item, true)
+			local weapon_family_display_name = item_details and item_details.weapon_family_display_name
+
+			if weapon_family_display_name and weapon_family_display_name.loc_id then
+				temp.parent_item = Localize(weapon_family_display_name.loc_id) or ""
+			end
+		else
+			temp.parent_item = Localize("loc_preview_trinket") or ""
+		end
 
 		-- Check and remove from wishlist
-		local function remove_from_wishlist()
-			local wishlist = wishlisted_items or {}
+		if type(wishlisted_items) == "table" then
+			for i = #wishlisted_items, 1, -1 do
+				local entry = wishlisted_items[i]
 
-			for i = #wishlist, 1, -1 do
-				local entry = wishlist[i]
-
-				if entry and entry.name == previewed_item_name then
+				if entry and entry.name == temp.name then
 					already_on_wishlist = true
 					table.remove(wishlisted_items, i)
 					self:_play_sound(UISoundEvents.notification_default_exit)
-					widgets_by_name.wishlist_button.style.background_gradient.default_color =
-						Color.terminal_background_gradient(nil, true)
 
-					local text = Localize(previewed_item_display_name)
+					if background_gradient then
+						background_gradient.default_color = Color.terminal_background_gradient(nil, true)
+					end
+
+					local text = Localize(temp.display_name)
 						.. " ("
 						.. temp.parent_item
 						.. ")"
 						.. Localize("loc_VLWC_wishlist_removed")
-					Managers.event:trigger("event_add_notification_message", "default", text)
+
+					if Managers.event then
+						Managers.event:trigger("event_add_notification_message", "default", text)
+					end
+
 					break
 				end
 			end
 		end
 
-		-- Handle weapon skins
-		if item.__master_item and item.__master_item.item_type and item.__master_item.item_type == "WEAPON_SKIN" then
-			local item_details = ItemUtils.weapon_skin_preview_item(item, true)
-			local master = item.__master_item
-
-			previewed_item_name = master.name
-			previewed_item_dev_name = master.dev_name
-			previewed_item_display_name = master.display_name
-			previewed_item_gearid = item.__gear_id
-			temp.parent_item = ""
-
-			if
-				item_details
-				and item_details.weapon_family_display_name
-				and item_details.weapon_family_display_name.loc_id
-			then
-				temp.parent_item = Localize(item_details.weapon_family_display_name.loc_id) or ""
-			end
-
-			remove_from_wishlist()
-		end
-
-		-- Handle weapon trinkets
-		if item.__master_item and item.__master_item.item_type and item.__master_item.item_type == "WEAPON_TRINKET" then
-			local item_details = ItemUtils.weapon_trinket_preview_item(item)
-			local master = item.__master_item
-
-			previewed_item_name = master.name
-			previewed_item_dev_name = master.dev_name
-			previewed_item_display_name = master.display_name
-			previewed_item_gearid = item.__gear_id
-
-			temp.parent_item = Localize("loc_preview_trinket") or ""
-
-			remove_from_wishlist()
-		end
-
 		-- Add to wishlist if not already added
 		if not already_on_wishlist then
-			temp.name = previewed_item_name
-			temp.dev_name = previewed_item_dev_name
-			temp.gearid = previewed_item_gearid
-			temp.display_name = previewed_item_display_name
+			if type(wishlisted_items) ~= "table" then
+				wishlisted_items = {}
+			end
 
-			wishlisted_items = wishlisted_items or {}
 			wishlisted_items[#wishlisted_items + 1] = temp
 
 			self:_play_sound(UISoundEvents.notification_default_enter)
-			widgets_by_name.wishlist_button.style.background_gradient.default_color =
-				Color.terminal_text_warning_light(nil, true)
 
-			if previewed_item_display_name then
-				local text = ""
-				if temp.parent_item then
-					text = Localize(previewed_item_display_name)
-						.. " ("
-						.. temp.parent_item
-						.. ")"
-						.. Localize("loc_VLWC_wishlist_added")
-				else
-					text = Localize(previewed_item_display_name) .. Localize("loc_VLWC_wishlist_added")
+			if background_gradient then
+				background_gradient.default_color = Color.terminal_text_warning_light(nil, true)
+			end
+
+			if temp.display_name then
+				local text = Localize(temp.display_name)
+					.. " ("
+					.. temp.parent_item
+					.. ")"
+					.. Localize("loc_VLWC_wishlist_added")
+
+				if Managers.event then
+					Managers.event:trigger("event_add_notification_message", "default", text)
 				end
-
-				Managers.event:trigger("event_add_notification_message", "default", text)
 			end
 		end
 
@@ -2720,11 +2854,17 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 
 	instance.cb_on_inspect_pressed = function(self)
 		local view_name = "cosmetics_inspect_view"
-
 		local previewed_item = self._previewed_item
 
-		if self._previewed_item.slot_weapon_skin then
-			previewed_item = self._previewed_item.slot_weapon_skin.__master_item
+		if not previewed_item then
+			return
+		end
+
+		local skin_item = previewed_item.slot_weapon_skin
+		local skin_master_item = skin_item and skin_item.__master_item
+
+		if skin_master_item then
+			previewed_item = skin_master_item
 		end
 
 		local item_type = previewed_item.item_type
@@ -2735,43 +2875,57 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 		end
 
 		local is_weapon_skin = item_type == "WEAPON_SKIN"
-		local visual_item = is_weapon_skin and Items.weapon_skin_preview_item(previewed_item, true) or previewed_item
-		local real_profile = self:_player():profile()
+		local visual_item = is_weapon_skin and ItemUtils.weapon_skin_preview_item(previewed_item, true)
+			or previewed_item
+
+		if not visual_item then
+			return
+		end
+
+		local player = self._player and self:_player()
+		local real_profile = player and player:profile()
 		local player_profile = real_profile and table.clone_instance(real_profile)
 		local player_archetype = player_profile and player_profile.archetype
-		local correct_archetype = visual_item.archetypes == nil
-			or #visual_item.archetypes == 0
-			or player_archetype ~= nil and table.array_contains(visual_item.archetypes, player_archetype.name)
-		local correct_breed = visual_item.breeds == nil
-			or #visual_item.breeds == 0
-			or player_archetype ~= nil and table.array_contains(visual_item.breeds, player_archetype.breed)
+		local archetypes = visual_item.archetypes
+		local breeds = visual_item.breeds
+		local correct_archetype = not archetypes
+			or #archetypes == 0
+			or player_archetype ~= nil and table.array_contains(archetypes, player_archetype.name)
+		local correct_breed = not breeds
+			or #breeds == 0
+			or player_archetype ~= nil and table.array_contains(breeds, player_archetype.breed)
 		local is_item_supported_on_played_character = correct_archetype and correct_breed
-		local preferred_gender = player_profile and player_profile.gender
 
 		player_profile = is_item_supported_on_played_character and player_profile
 			or ProfileUtils.create_mannequin_profile(visual_item, player_profile)
+
+		if not player_profile then
+			return
+		end
 
 		local context
 
 		if is_weapon_skin then
 			local slots = visual_item.slots
-			local slot_name = slots[1]
+			local slot_name = slots and slots[1]
+			local loadout = player_profile.loadout
 
-			player_profile.loadout[slot_name] = visual_item
+			if not slot_name or not loadout then
+				return
+			end
+
+			loadout[slot_name] = visual_item
 
 			local archetype = player_profile.archetype
-			local breed_name = archetype.breed
+
+			if not archetype then
+				return
+			end
+
 			local inventory_state_machine = archetype.inventory_state_machine
 			local animation_event = visual_item.inventory_animation_event or "inventory_idle_default"
 
 			context = {
-				animation_event = nil,
-				disable_zoom = true,
-				preview_item = nil,
-				preview_with_gear = nil,
-				profile = nil,
-				state_machine = nil,
-				wield_slot = nil,
 				profile = player_profile,
 				state_machine = inventory_state_machine,
 				animation_event = animation_event,
@@ -2781,35 +2935,28 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 			}
 		else
 			context = {
-				preview_item = nil,
-				preview_with_gear = nil,
-				profile = nil,
 				profile = player_profile,
 				preview_with_gear = is_item_supported_on_played_character,
 				preview_item = previewed_item,
 			}
 		end
 
-		if context and not Managers.ui:view_active(view_name) then
-			Managers.ui:open_view(view_name, nil, nil, nil, nil, context)
+		local ui_manager = Managers.ui
+
+		if ui_manager and not ui_manager:view_active(view_name) then
+			ui_manager:open_view(view_name, nil, nil, nil, nil, context)
 
 			self._inpect_view_opened = view_name
 		end
 	end
 
 	instance.cb_on_weapon_store_pressed = function(self)
-		local previewed_item = self._previewed_item
-		local presentation_profile = self._presentation_profile
-		local presentation_loadout = presentation_profile.loadout
-		local preview_profile_equipped = self._preview_profile_equipped_items
-
 		local offer = Selected_purchase_offer
-		if offer then
-			local player = Managers.player:local_player(1)
-			local character_id = player:character_id()
-			local archetype_name = player:archetype_name()
 
-			local page_index = 1
+		if offer then
+			local player_manager = Managers.player
+			local player = player_manager and player_manager:local_player(1)
+			local archetype_name = player and player:archetype_name()
 
 			if archetype_name == "veteran" then
 				Category_index = 2
@@ -2845,16 +2992,44 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 
 	instance._register_button_callbacks = function(self)
 		local widgets_by_name = self._widgets_by_name
-		widgets_by_name.weapon_store_button.content.hotspot.pressed_callback =
-			callback(self, "cb_on_weapon_store_pressed")
+
+		if not widgets_by_name then
+			return
+		end
+
+		local store_button = widgets_by_name.weapon_store_button
+		local wishlist_button = widgets_by_name.wishlist_button
 		local equip_button = widgets_by_name.equip_button
 
-		widgets_by_name.wishlist_button.content.hotspot.pressed_callback = callback(self, "cb_on_wishlist_pressed")
-
-		equip_button.content.hotspot.pressed_callback = callback(self, "cb_on_equip_pressed")
+		if store_button and store_button.content and store_button.content.hotspot then
+			store_button.content.hotspot.pressed_callback = callback(self, "cb_on_weapon_store_pressed")
+		end
+		if wishlist_button and wishlist_button.content and wishlist_button.content.hotspot then
+			wishlist_button.content.hotspot.pressed_callback = callback(self, "cb_on_wishlist_pressed")
+		end
+		if equip_button and equip_button.content and equip_button.content.hotspot then
+			equip_button.content.hotspot.pressed_callback = callback(self, "cb_on_equip_pressed")
+		end
 	end
 
 	instance._setup_sort_options = function(self)
+		local item_grid = self._item_grid
+
+		if not item_grid then
+			return
+		end
+
+		local compare_ascending = ItemUtils.sort_element_key_comparator({
+			"<",
+			"sort_data",
+			ItemUtils.compare_item_name,
+		})
+		local compare_descending = ItemUtils.sort_element_key_comparator({
+			">",
+			"sort_data",
+			ItemUtils.compare_item_name,
+		})
+
 		if not self._sort_options then
 			self._sort_options = {}
 			self._sort_options[#self._sort_options + 1] = {
@@ -2882,11 +3057,7 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 						return true
 					end
 
-					return ItemUtils.sort_element_key_comparator({
-						"<",
-						"sort_data",
-						ItemUtils.compare_item_name,
-					})(a, b)
+					return compare_ascending(a, b)
 				end,
 			}
 			self._sort_options[#self._sort_options + 1] = {
@@ -2914,45 +3085,51 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 						return true
 					end
 
-					return ItemUtils.sort_element_key_comparator({
-						">",
-						"sort_data",
-						ItemUtils.compare_item_name,
-					})(a, b)
+					return compare_descending(a, b)
 				end,
 			}
 		end
 
 		local sort_callback = callback(self, "cb_on_sort_button_pressed")
 
-		self._item_grid:setup_sort_button(self._sort_options, sort_callback)
+		item_grid:setup_sort_button(self._sort_options, sort_callback)
 	end
 end)
 
 -- Grab commodore's offer for selected items... (Used to jump straight to the offer and grab details...)
 mod.get_item_in_current_commodores = function(self, gearid, item_name)
-	if not current_commodores_offers then
-		return
+	local offers = current_commodores_offers
+
+	if type(offers) ~= "table" then
+		return nil
 	end
 
-	for i = 1, #current_commodores_offers do
-		if current_commodores_offers[i].bundleInfo then
-			-- For bundles
-			for j = 1, #current_commodores_offers[i].bundleInfo do
-				local bundle_item = current_commodores_offers[i].bundleInfo[j]
+	for i = 1, #offers do
+		local offer = offers[i]
 
-				if bundle_item.description.id == item_name or bundle_item.description.gearid == gearid then
-					return current_commodores_offers[i]
+		if offer then
+			local bundle_info = offer.bundleInfo
+
+			if bundle_info then
+				-- For bundles
+				for j = 1, #bundle_info do
+					local bundle_item = bundle_info[j]
+					local description = bundle_item and bundle_item.description
+
+					if description and (description.id == item_name or description.gearid == gearid) then
+						return offer
+					end
 				end
-			end
-		else
-			-- for single items
-			if
-				current_commodores_offers[i].description.id == item_name
-				or current_commodores_offers[i].description.gearid == gearid
-			then
-				return current_commodores_offers[i]
+			else
+				-- for single items
+				local description = offer.description
+
+				if description and (description.id == item_name or description.gearid == gearid) then
+					return offer
+				end
 			end
 		end
 	end
+
+	return nil
 end
