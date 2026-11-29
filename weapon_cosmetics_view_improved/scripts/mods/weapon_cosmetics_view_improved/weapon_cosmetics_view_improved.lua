@@ -1053,6 +1053,11 @@ local CosmeticsInspectViewSettings = require("scripts/ui/views/cosmetics_inspect
 local ItemSlotSettings = require("scripts/settings/item/item_slot_settings")
 local UIWorldSpawner = require("scripts/managers/ui/ui_world_spawner")
 local WorldRenderUtils = require("scripts/utilities/world_render")
+mod:hook_safe(UIWorldSpawner, "_shading_callback", function(self, world, shading_env, viewport, default_shading_environment_name)
+	if self._disable_item_preview_dof and shading_env then
+		ShadingEnvironment.set_scalar(shading_env, "dof_enabled", 0)
+	end
+end)
 local ANIMATION_SLOTS_MAP = {
 	slot_animation_emote_1 = true,
 	slot_animation_emote_2 = true,
@@ -1148,7 +1153,7 @@ CosmeticsInspectView._setup_background_world = function(self)
 	end
 end
 
-CosmeticsInspectView._setup_weapon_preview = function(self, blur)
+CosmeticsInspectView._setup_weapon_preview = function(self, blur, position_offset)
 	if not self._weapon_preview then
 		local reference_name = "weapon_preview"
 		local layer = 10
@@ -1161,11 +1166,13 @@ CosmeticsInspectView._setup_weapon_preview = function(self, blur)
 		local allow_rotation = true
 
 		self._weapon_preview:set_force_allow_rotation(allow_rotation)
-		self._weapon_preview:center_align(0, {
-			-0.2,
-			-0.3,
-			-0.25,
-		})
+		local offset = type(position_offset) == "table" and position_offset
+			or {
+				-0.2,
+				-0.3,
+				-0.25,
+			}
+		self._weapon_preview:center_align(0, offset)
 	end
 end
 
@@ -1397,7 +1404,17 @@ CosmeticsInspectView._start_preview_item = function(self)
 				self._min_zoom = -0.45
 				self._max_zoom = 4
 
-				self:_setup_weapon_preview()
+				self:_setup_weapon_preview(nil, {
+					-0.5,
+					-0.3,
+					-0.1,
+				})
+				local world_spawner = self._weapon_preview and self._weapon_preview._world_spawner
+
+				if world_spawner then
+					world_spawner._disable_item_preview_dof = true
+				end
+
 				local visual_item = ItemUtils.weapon_trinket_preview_item(item)
 				CosmeticsInspectView._preview_item_func(self, visual_item)
 			elseif item.item_type == "CHARACTER_TITLE" then
