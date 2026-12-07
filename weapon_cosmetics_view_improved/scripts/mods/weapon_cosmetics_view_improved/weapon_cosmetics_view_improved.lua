@@ -52,6 +52,8 @@ mod.grab_current_commodores_items = function(self, archetype)
 		storefront = "premium_store_skins_broker"
 	elseif archetype == "cryptic" or (archetype == nil and archetype_name == "cryptic") then
 		storefront = "premium_store_skins_cryptic"
+	elseif archetype == "dauntless" or (archetype == nil and archetype_name == "dauntless") then
+		storefront = "premium_store_skins_dauntless"
 	end
 
 	local data_service = Managers.data_service
@@ -1053,11 +1055,15 @@ local CosmeticsInspectViewSettings = require("scripts/ui/views/cosmetics_inspect
 local ItemSlotSettings = require("scripts/settings/item/item_slot_settings")
 local UIWorldSpawner = require("scripts/managers/ui/ui_world_spawner")
 local WorldRenderUtils = require("scripts/utilities/world_render")
-mod:hook_safe(UIWorldSpawner, "_shading_callback", function(self, world, shading_env, viewport, default_shading_environment_name)
-	if self._disable_item_preview_dof and shading_env then
-		ShadingEnvironment.set_scalar(shading_env, "dof_enabled", 0)
+mod:hook_safe(
+	UIWorldSpawner,
+	"_shading_callback",
+	function(self, world, shading_env, viewport, default_shading_environment_name)
+		if self._disable_item_preview_dof and shading_env then
+			ShadingEnvironment.set_scalar(shading_env, "dof_enabled", 0)
+		end
 	end
-end)
+)
 local ANIMATION_SLOTS_MAP = {
 	slot_animation_emote_1 = true,
 	slot_animation_emote_2 = true,
@@ -1166,12 +1172,11 @@ CosmeticsInspectView._setup_weapon_preview = function(self, blur, position_offse
 		local allow_rotation = true
 
 		self._weapon_preview:set_force_allow_rotation(allow_rotation)
-		local offset = type(position_offset) == "table" and position_offset
-			or {
-				-0.2,
-				-0.3,
-				-0.25,
-			}
+		local offset = type(position_offset) == "table" and position_offset or {
+			-0.2,
+			-0.3,
+			-0.25,
+		}
 		self._weapon_preview:center_align(0, offset)
 	end
 end
@@ -1759,6 +1764,7 @@ local CATEGORY_LAYOUT = {
 			"cryptic",
 			"broker",
 			"adamant",
+			"dauntless",
 		},
 	},
 }
@@ -1848,6 +1854,18 @@ local STORE_LAYOUT = {
 		template = ButtonPassTemplates.terminal_tab_menu_with_divider_button,
 		end_template = ButtonPassTemplates.terminal_tab_menu_button,
 		require_archetype_ownership = Archetypes.cryptic,
+	},
+	{
+		display_name = "loc_premium_store_category_skins_title_dauntless",
+		end_template = nil,
+		id = "dauntless",
+		require_archetype_ownership = nil,
+		storefront = "premium_store_skins_dauntless",
+		telemetry_name = "dauntless",
+		template = nil,
+		template = ButtonPassTemplates.terminal_tab_menu_with_divider_button,
+		end_template = ButtonPassTemplates.terminal_tab_menu_button,
+		require_archetype_ownership = Archetypes.dauntless,
 	},
 }
 local STORE_LAYOUT_BY_ID = {}
@@ -2989,6 +3007,8 @@ mod:hook_require("scripts/ui/views/inventory_weapon_cosmetics_view/inventory_wea
 				Category_index = 7
 			elseif archetype_name == "cryptic" then
 				Category_index = 8
+			elseif archetype_name == "dauntless" then
+				Category_index = 9
 			end
 
 			if CCVI then
