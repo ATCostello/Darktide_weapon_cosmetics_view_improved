@@ -1073,12 +1073,20 @@ local ANIMATION_SLOTS_MAP = {
 	slot_animation_end_of_round = true,
 }
 
+local function _item_preview_camera_id(item)
+	local preview_camera = item and item.optional_preview_camera
+
+	if type(preview_camera) == "string" and preview_camera ~= "" then
+		return preview_camera
+	end
+end
+
 CosmeticsInspectView._setup_background_world = function(self)
 	local profile = self._preview_profile or self._mannequin_profile
 	local archetype = profile and profile.archetype
 	local breed_name = archetype and archetype.breed or "human"
 	local breed = Breeds[breed_name]
-	local body_size = (breed and breed.body_size) or "human"
+	local body_size = (breed and breed.body_size) or "human_sized"
 	local default_camera_event_id = string.format("event_register_%s_cosmetics_preview_default_camera", body_size)
 
 	self[default_camera_event_id] = function(instance, camera_unit)
@@ -1109,6 +1117,7 @@ CosmeticsInspectView._setup_background_world = function(self)
 	self:_register_event(default_camera_event_id)
 
 	self._item_camera_by_slot_id = {}
+	self._preview_camera_by_id = {}
 
 	for slot_name, slot in pairs(ItemSlotSettings) do
 		local slot_type = slot and slot.slot_type
@@ -1141,6 +1150,34 @@ CosmeticsInspectView._setup_background_world = function(self)
 			end
 
 			self:_register_event(item_camera_event_id)
+		end
+	end
+
+	if MasterItems.has_data() then
+		local registered_preview_cameras = {}
+		local master_items = MasterItems.get_cached()
+
+		for _, item in pairs(master_items) do
+			local camera_id = _item_preview_camera_id(item)
+
+			if camera_id and not registered_preview_cameras[camera_id] then
+				registered_preview_cameras[camera_id] = true
+
+				local captured_camera_id = camera_id
+				local event_id = string.format("event_register_%s_%s_preview_item_camera", body_size, captured_camera_id)
+
+				self[event_id] = function(instance, camera_unit)
+					if instance and instance._preview_camera_by_id then
+						instance._preview_camera_by_id[captured_camera_id] = camera_unit
+					end
+
+					if instance then
+						instance:_unregister_event(event_id)
+					end
+				end
+
+				self:_register_event(event_id)
+			end
 		end
 	end
 
